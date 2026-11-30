@@ -283,6 +283,7 @@ func (a *App) Action(id, action string) (any, error) {
 			return a.store.update(id, false, func(e *domain.Episode) {
 				e.Status = "cancelled"
 				e.Error = nil
+				e.ErrorLocation = nil
 				e.ETASeconds = nil
 				e.GenerationPhase = nil
 				e.CancelRequested = false
@@ -311,6 +312,7 @@ func (a *App) Action(id, action string) (any, error) {
 			e.Status = "queued"
 			e.Progress = 0
 			e.Error = nil
+			e.ErrorLocation = nil
 			e.CancelRequested = false
 			e.Cues = []domain.Cue{}
 			e.Duration = 0
@@ -387,6 +389,7 @@ func (a *App) worker(ctx context.Context) {
 				e.Status = "generating"
 				e.Progress = 0
 				e.Error = nil
+				e.ErrorLocation = nil
 				e.CancelRequested = false
 				e.ETASeconds = nil
 				e.GenerationPhase = stringPointer("starting")
@@ -428,16 +431,26 @@ func (a *App) worker(ctx context.Context) {
 				if e.CancelRequested {
 					e.Status = "cancelled"
 					e.Error = nil
+					e.ErrorLocation = nil
 				} else if ctx.Err() != nil {
 					e.Status = "queued"
 					e.Error = nil
+					e.ErrorLocation = nil
 				} else {
 					e.Status = "failed"
 					message := "Narration failed."
-					if err != nil {
+					if errors.Is(err, domain.ErrNoSpeech) {
+						message = domain.ErrNoSpeech.Error()
+					} else if err != nil {
 						message = fmt.Sprintf("Narration failed: %v", err)
 					}
 					e.Error = &message
+					e.ErrorLocation = nil
+					var passage *passageError
+					if errors.As(err, &passage) {
+						location := passage.location
+						e.ErrorLocation = &location
+					}
 				}
 				e.CancelRequested = false
 			})

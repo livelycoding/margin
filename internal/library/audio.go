@@ -145,6 +145,24 @@ func writeTemporary(path string, data []byte) error {
 	}
 	return errors.Join(writeErr, syncErr, file.Close())
 }
+
+type passageError struct {
+	cause        error
+	location     domain.TextLocation
+	index, total int
+	checking     bool
+}
+
+func (e *passageError) Error() string {
+	prefix := ""
+	if e.checking {
+		prefix = "check "
+	}
+	return fmt.Sprintf("%spassage %d of %d: %v", prefix, e.index, e.total, e.cause)
+}
+
+func (e *passageError) Unwrap() error { return e.cause }
+
 func (a *App) generate(ctx context.Context, item domain.Episode) (resultErr error) {
 	defer func() {
 		if problem := recover(); problem != nil {
@@ -168,26 +186,40 @@ func (a *App) generate(ctx context.Context, item domain.Episode) (resultErr erro
 		}
 		defer os.Remove(path)
 	}
-	segments := article.SplitSegments(item.Text)
-	if len(segments) == 0 {
-		return errors.New("No speakable text was found.")
-	}
+	allSegments := article.SplitSegments(item.Text)
+	segments := make([]domain.Segment, 0, len(allSegments))
+	passageNumbers := make([]int, 0, len(allSegments))
 	// Check the exact utterances before spending time generating any audio.
 	// Engines without a separate text pass retain the synthesis-only contract.
-	if validator, ok := a.engine.(interface {
+	validator, validates := a.engine.(interface {
 		ValidateText(context.Context, string, string) error
-	}); ok {
-		for index, segment := range segments {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+	})
+	for index, segment := range allSegments {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if validates {
 			if err := validator.ValidateText(ctx, segment.Text, item.Voice); err != nil {
-				return fmt.Errorf("check passage %d of %d: %w", index+1, len(segments), err)
+				if errors.Is(err, domain.ErrNoSpeech) {
+					// A separator may finish a paragraph. Keep that normal pause,
+					// without adding one pause for every decorative marker.
+					if len(segments) > 0 {
+						previous := &segments[len(segments)-1]
+						previous.Pause = max(previous.Pause, segment.Pause)
+					}
+					continue
+				}
+				return &passageError{cause: err, location: segment.Location, index: index + 1, total: len(allSegments), checking: true}
 			}
 		}
+		segments = append(segments, segment)
+		passageNumbers = append(passageNumbers, index+1)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if len(segments) == 0 {
+		return domain.ErrNoSpeech
 	}
 	estimate := newEstimate(segments)
 	output, err := newWave(temporary)
@@ -196,29 +228,39 @@ func (a *App) generate(ctx context.Context, item domain.Episode) (resultErr erro
 	}
 	defer output.Close()
 	cues := make([]domain.Cue, 0, len(segments))
+	var lastPause int64
 	for index, segment := range segments {
 		if err = ctx.Err(); err != nil {
 			return err
 		}
 		started := time.Now()
 		samples, rate, err := a.engine.Synthesize(ctx, segment.Text, item.Voice, item.Speed)
-		if err != nil {
-			return fmt.Errorf("passage %d of %d: %w", index+1, len(segments), err)
+		noSpeech := errors.Is(err, domain.ErrNoSpeech)
+		if err != nil && !noSpeech {
+			return &passageError{cause: err, location: segment.Location, index: passageNumbers[index], total: len(allSegments)}
 		}
 		if err = ctx.Err(); err != nil {
 			return err
 		}
-		previous := output.frames
-		if err = output.appendSamples(samples, rate); err != nil {
-			return err
+		if !noSpeech {
+			previous := output.frames
+			if err = output.appendSamples(samples, rate); err != nil {
+				return &passageError{cause: err, location: segment.Location, index: passageNumbers[index], total: len(allSegments)}
+			}
+			cues = append(cues, domain.Cue{Start: roundedTime(previous, rate), End: roundedTime(output.frames, rate), Text: segment.Text})
+			lastPause = 0
 		}
-		cues = append(cues, domain.Cue{Start: roundedTime(previous, rate), End: roundedTime(output.frames, rate), Text: segment.Text})
-		pause := math.RoundToEven(segment.Pause * float64(rate) / item.Speed)
-		if math.IsNaN(pause) || math.IsInf(pause, 0) || pause < 0 || pause > float64(math.MaxUint32/2) {
-			return errors.New("Invalid narration pause.")
-		}
-		if err = output.silence(int64(pause)); err != nil {
-			return err
+		if len(cues) > 0 {
+			pause := math.RoundToEven(segment.Pause * float64(output.rate) / item.Speed)
+			if math.IsNaN(pause) || math.IsInf(pause, 0) || pause < 0 || pause > float64(math.MaxUint32/2) {
+				return errors.New("Invalid narration pause.")
+			}
+			if int64(pause) > lastPause {
+				if err = output.silence(int64(pause) - lastPause); err != nil {
+					return err
+				}
+				lastPause = int64(pause)
+			}
 		}
 		remaining := estimate.completed(index, time.Since(started).Seconds())
 		a.mu.Lock()
@@ -240,6 +282,9 @@ func (a *App) generate(ctx context.Context, item domain.Episode) (resultErr erro
 		if err != nil {
 			return err
 		}
+	}
+	if len(cues) == 0 {
+		return domain.ErrNoSpeech
 	}
 	if err = output.Close(); err != nil {
 		return err
@@ -284,6 +329,7 @@ func (a *App) generate(ctx context.Context, item domain.Episode) (resultErr erro
 		e.Duration = float64(output.frames) / float64(output.rate)
 		e.Cues = cues
 		e.Error = nil
+		e.ErrorLocation = nil
 		e.CancelRequested = false
 		e.ETASeconds = nil
 		e.GenerationPhase = nil

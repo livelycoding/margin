@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"margin/internal/domain"
 )
 
 func TestUnsupportedWordErrorIdentifiesText(t *testing.T) {
@@ -21,6 +23,28 @@ func TestUnsupportedWordErrorIdentifiesText(t *testing.T) {
 	_, err = p.phonemize(context.Background(), strings.Repeat("日", 100))
 	if err == nil || strings.Contains(err.Error(), strings.Repeat("日", 65)) {
 		t.Fatalf("unbounded word error: %v", err)
+	}
+}
+
+func TestPunctuationOnlyTextHasExplicitNoSpeechResult(t *testing.T) {
+	p, err := newPronouncer(assetsDir(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.close()
+	for _, text := range []string{"[...]", "…", "—", "( )", "?!"} {
+		if _, err := p.phonemize(context.Background(), text); !errors.Is(err, domain.ErrNoSpeech) {
+			t.Errorf("%q should be an explicit no-speech result: %v", text, err)
+		}
+	}
+	for _, text := range []string{"42", "+", "Hello [...] world."} {
+		if _, err := p.phonemize(context.Background(), text); err != nil {
+			t.Errorf("readable text rejected: %q: %v", text, err)
+		}
+	}
+	p.fallbackFunc = func(context.Context, string) (string, error) { return "", errUnpronounceable }
+	if _, err := p.phonemize(context.Background(), "日本語"); err == nil || errors.Is(err, domain.ErrNoSpeech) {
+		t.Fatalf("unsupported writing treated as a no-op: %v", err)
 	}
 }
 

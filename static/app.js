@@ -15,6 +15,8 @@
   const state = { config: null, episodes: [], selected: null, selectedId: null, previousStatuses: new Map(), loaded: false, polling: false, creating: false, importing: false, sourceUrl: '', audioEpisodeId: null, cuesSignature: '', cueElements: new Map(), currentCue: -1, selectionRequest: 0, deleteConfirm: false, lastSaved: 0, rename: null, titleRevision: 0, savedTitles: new Map(), libraryRevision: 0 };
   const voiceBrowser = { accent: 'all', gender: 'all', favoritesOnly: false, cards: new Map(), favorites: new Set(), recast: null };
   let restoreSource = null;
+  let editorDiagnostic = null;
+  let closingEditorView = null;
   try {
     const favorites = JSON.parse(storage.get('favorite-voices', '[]'));
     if (Array.isArray(favorites)) voiceBrowser.favorites = new Set(favorites.filter((id) => typeof id === 'string'));
@@ -129,6 +131,138 @@
   }
 
   function formError(message = '') { $('form-error').textContent = message; $('form-error').hidden = !message; }
+
+  function errorLocation(episode) {
+    const location = episode?.error_location;
+    if (typeof episode?.text !== 'string' || !location
+      || !Number.isInteger(location.start_utf16) || !Number.isInteger(location.end_utf16)
+      || location.start_utf16 < 0 || location.end_utf16 <= location.start_utf16
+      || location.end_utf16 > episode.text.length) return null;
+    return { start: location.start_utf16, end: location.end_utf16 };
+  }
+
+  function renderErrorExcerpt(episode) {
+    const location = episode.status === 'failed' ? errorLocation(episode) : null;
+    $('error-excerpt').hidden = !location;
+    const excerpt = $('error-excerpt-text');
+    excerpt.replaceChildren();
+    if (!location) return;
+    // Excerpts are text nodes, even when the article contains HTML. Clip by
+    // code point so emoji and other non-BMP characters remain intact.
+    const before = Array.from(episode.text.slice(0, location.start));
+    const passage = Array.from(episode.text.slice(location.start, location.end));
+    const after = Array.from(episode.text.slice(location.end));
+    excerpt.append(document.createTextNode(`${before.length > 80 ? '…' : ''}${before.slice(-80).join('')}`));
+    excerpt.append(element('mark', '', passage.slice(0, 260).join('') + (passage.length > 260 ? '…' : '')));
+    excerpt.append(document.createTextNode(`${after.slice(0, 80).join('')}${after.length > 80 ? '…' : ''}`));
+  }
+
+  function renderEditorDiagnostic() {
+    const diagnostic = editorDiagnostic;
+    $('editor-diagnostic').hidden = !diagnostic;
+    const editor = $('article-text');
+    if (!diagnostic) { editor.removeAttribute('aria-describedby'); return; }
+    editor.setAttribute('aria-describedby', 'editor-diagnostic-message editor-diagnostic-status');
+    const changed = editor.value !== diagnostic.text;
+    $('editor-diagnostic').classList.toggle('is-edited', changed);
+    $('editor-diagnostic-heading').textContent = changed ? 'From the previous attempt' : 'From the saved attempt';
+    $('editor-diagnostic-message').textContent = diagnostic.message;
+    const status = changed
+      ? 'You’ve edited this draft. This message refers to the previous text; create new audio to check your changes.'
+      : diagnostic.location ? 'Jump to the highlighted passage to edit it, then create a new listen.'
+        : 'This attempt did not save an exact passage location. You can still edit the text below.';
+    if ($('editor-diagnostic-status').textContent !== status) $('editor-diagnostic-status').textContent = status;
+    const jump = $('jump-to-problem');
+    jump.hidden = !diagnostic.location;
+    jump.disabled = changed;
+    jump.title = changed ? 'The text has changed, so the saved location may no longer match.' : '';
+  }
+
+  function clearEditorDiagnostic() { editorDiagnostic = null; renderEditorDiagnostic(); }
+
+  function scrollEditorToSelection() {
+    const editor = $('article-text');
+    const styles = getComputedStyle(editor);
+    // Native textarea selection does not reliably scroll in every browser.
+    // Measure the same wrapping in an invisible mirror, then center its first
+    // selected line. This handles both long wrapped paragraphs and newlines.
+    const mirror = element('div', 'editor-measure');
+    for (const property of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'fontVariant', 'lineHeight', 'letterSpacing', 'wordSpacing', 'textTransform', 'textIndent', 'textAlign', 'direction', 'tabSize', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft']) {
+      mirror.style[property] = styles[property];
+    }
+    mirror.style.width = `${editor.clientWidth}px`;
+    const start = editor.selectionStart;
+    const markerEnd = Math.max(start + (editor.value.codePointAt(start) > 0xffff ? 2 : 1), editor.selectionEnd);
+    mirror.append(document.createTextNode(editor.value.slice(0, start)));
+    const marker = element('span', '', editor.value.slice(start, markerEnd) || '\u200b');
+    mirror.append(marker, document.createTextNode(editor.value.slice(markerEnd)));
+    document.body.append(mirror);
+    const line = marker.getClientRects()[0];
+    if (line) editor.scrollTop = Math.max(0, line.top - mirror.getBoundingClientRect().top - editor.clientHeight / 2 + parseFloat(styles.lineHeight) / 2);
+    mirror.remove();
+  }
+
+  function jumpToProblem() {
+    const diagnostic = editorDiagnostic;
+    const editor = $('article-text');
+    // Never restore text or reuse stale offsets from a button beside an edited
+    // draft. Undoing back to the saved text makes the location usable again.
+    if (!diagnostic?.location || editor.value !== diagnostic.text) return;
+    editor.focus({ preventScroll: true });
+    editor.setSelectionRange(diagnostic.location.start, diagnostic.location.end);
+    scrollEditorToSelection();
+    if (!$('editor-dialog').open) editor.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function captureEditorView() {
+    const editor = $('article-text');
+    return {
+      selection: [editor.selectionStart, editor.selectionEnd, editor.selectionDirection],
+      scrollTop: editor.scrollTop, scrollRange: Math.max(0, editor.scrollHeight - editor.clientHeight),
+    };
+  }
+
+  function restoreEditorView(view) {
+    const editor = $('article-text');
+    editor.setSelectionRange(...view.selection);
+    // Keep the reading position even if the caret is somewhere offscreen.
+    // A wider editor wraps differently, so preserve the relative position.
+    editor.scrollTop = view.scrollRange > 0
+      ? view.scrollTop / view.scrollRange * Math.max(0, editor.scrollHeight - editor.clientHeight)
+      : view.scrollTop;
+  }
+
+  function expandEditor() {
+    const dialog = $('editor-dialog');
+    if (dialog.open) return;
+    const editor = $('article-text');
+    const view = captureEditorView();
+    $('expanded-editor-home').append($('text-editor'));
+    $('expand-editor-button').hidden = true;
+    document.body.classList.add('editor-open');
+    dialog.showModal();
+    editor.focus({ preventScroll: true });
+    restoreEditorView(view);
+  }
+
+  function closeEditor() {
+    // Capture dimensions before the native dialog becomes hidden.
+    closingEditorView = captureEditorView();
+    $('editor-dialog').close();
+  }
+
+  function collapseEditor() {
+    const view = closingEditorView || captureEditorView();
+    closingEditorView = null;
+    // Move the original control back instead of copying its value into another
+    // textarea: the draft, selection, and native undo history stay together.
+    $('editor-home').append($('text-editor'));
+    $('expand-editor-button').hidden = false;
+    document.body.classList.remove('editor-open');
+    restoreEditorView(view);
+    $('expand-editor-button').focus({ preventScroll: true });
+  }
+
   function updateForm() {
     const count = words($('article-text').value);
     $('word-count').textContent = `${count.toLocaleString()} ${count === 1 ? 'word' : 'words'}`;
@@ -136,6 +270,7 @@
     $('generate-button').disabled = !state.config?.engine?.ready || !count || state.creating || state.importing;
     $('generate-button').firstElementChild.textContent = state.creating ? 'Adding to your listening shelf…' : 'Create my audio';
     $('edit-episode-button').disabled = state.creating || state.importing;
+    renderEditorDiagnostic();
   }
 
   function selectedPreviewVoice() {
@@ -456,6 +591,7 @@
     state.importing = true; $('import-button').disabled = true; $('import-button').textContent = 'Importing…'; formError(); updateForm();
     try {
       const article = await api('/api/import', { method: 'POST', body: JSON.stringify({ url }) });
+      clearEditorDiagnostic();
       $('episode-title').value = article.title || '';
       $('article-text').value = article.text || '';
       state.sourceUrl = safeSourceUrl(article.url || url) || url;
@@ -473,10 +609,10 @@
     const title = episode.title || '';
     const sourceUrl = safeSourceUrl(episode.source_url) || '';
     const currentTitle = $('episode-title').value.trim();
-    const currentText = $('article-text').value.trim();
+    const currentText = $('article-text').value;
     const currentUrl = !$('url-source').hidden ? $('source-url').value.trim() : state.sourceUrl;
     const replacesDraft = (currentTitle && currentTitle !== title.trim())
-      || (currentText && currentText !== episode.text.trim()) || (currentUrl && currentUrl !== sourceUrl);
+      || (currentText.trim() && currentText !== episode.text) || (currentUrl && currentUrl !== sourceUrl);
     if (replacesDraft && !replaceDraft) {
       restoreSource = episode;
       $('restore-title').textContent = title || 'Untitled listen';
@@ -489,6 +625,9 @@
     setTab('text');
     $('episode-title').value = title;
     $('article-text').value = episode.text;
+    editorDiagnostic = episode.status === 'failed' ? {
+      text: episode.text, message: episode.error || 'Audio could not be created.', location: errorLocation(episode),
+    } : null;
     state.sourceUrl = sourceUrl;
     $('source-url').value = sourceUrl;
     const hasVoice = state.config?.voices?.some((voice) => voice.id === episode.voice);
@@ -509,10 +648,13 @@
       + (hasVoice ? '' : ' The original voice is unavailable; choose a voice before creating audio.');
     $('import-note').hidden = false;
     formError(); updateForm();
-    $('article-text').focus({ preventScroll: true });
-    $('article-text').setSelectionRange(0, 0);
-    $('article-text').scrollTop = 0;
-    $('compose-heading').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (editorDiagnostic?.location && $('article-text').value === editorDiagnostic.text) jumpToProblem();
+    else {
+      $('article-text').focus({ preventScroll: true });
+      $('article-text').setSelectionRange(0, 0);
+      $('article-text').scrollTop = 0;
+      $('text-editor').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
   }
 
   async function createEpisode(event) {
@@ -526,6 +668,7 @@
       if (state.sourceUrl) payload.source_url = state.sourceUrl;
       const result = await api('/api/episodes', { method: 'POST', body: JSON.stringify(payload) });
       const episode = result.episode || result;
+      clearEditorDiagnostic();
       state.libraryRevision++;
       state.previousStatuses.set(episode.id, episode.status);
       state.episodes = [episode, ...state.episodes.filter((item) => item.id !== episode.id)];
@@ -628,6 +771,10 @@
       $('cancel-button').disabled = !!episode.cancel_requested;
       $('cancel-button').textContent = episode.cancel_requested ? 'Cancelling after this sentence…' : 'Cancel generation';
       $('job-message').textContent = episode.cancel_requested ? 'Finishing the current sentence, then stopping. This can take a moment.' : episode.status === 'queued' ? 'Waiting for the local voice. Your place in the queue is saved.' : episode.status === 'generating' ? 'Reading sentence by sentence, with space to breathe. You can keep using the app while this runs.' : episode.status === 'cancelled' ? 'Generation was cancelled. You can try again whenever you’re ready.' : episode.error || 'Audio could not be created. Check the local voice setup, then try again.';
+      renderErrorExcerpt(episode);
+      $('saved-text-hint').textContent = episode.status === 'failed' && errorLocation(episode)
+        ? 'Your text is saved. “Edit passage” opens it with the problem selected.'
+        : 'Your text is saved. You can edit it and create a new listen.';
       $('delete-button').hidden = isPending(episode);
       return;
     }
@@ -901,6 +1048,11 @@
   $('url-tab').addEventListener('click', () => setTab('url'));
   for (const tab of [$('text-tab'), $('url-tab')]) tab.addEventListener('keydown', (event) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) { event.preventDefault(); setTab(event.key === 'Home' ? 'text' : event.key === 'End' ? 'url' : tab.id === 'text-tab' ? 'url' : 'text', true); } });
   $('article-text').addEventListener('input', updateForm); $('pace-select').addEventListener('change', updateForm);
+  $('jump-to-problem').addEventListener('click', jumpToProblem);
+  $('expand-editor-button').addEventListener('click', expandEditor);
+  $('close-editor-button').addEventListener('click', closeEditor);
+  $('editor-dialog').addEventListener('cancel', (event) => { event.preventDefault(); closeEditor(); });
+  $('editor-dialog').addEventListener('close', collapseEditor);
   $('voice-preview-button').addEventListener('click', () => toggleVoicePreview());
   $('voice-picker-button').addEventListener('click', () => openVoicePicker());
   $('voice-picker-close').addEventListener('click', closeVoicePicker);
@@ -929,6 +1081,7 @@
   $('source-url').addEventListener('keydown', (event) => { if (event.key === 'Enter') { event.preventDefault(); importArticle(); } });
   $('episode-form').addEventListener('submit', createEpisode);
   $('sample-button').addEventListener('click', () => {
+    clearEditorDiagnostic();
     $('episode-title').value = 'The pleasure of paying attention';
     $('article-text').value = 'There is a particular kind of quiet that arrives when you put your phone away and step outside. At first, you might not notice it. The street is still busy. Someone is talking. A bus sighs at the corner.\n\nBut then you hear something else: the soft scrape of leaves along the pavement, or a bird trying out the same three notes. The world has not become quieter. You have simply started listening.\n\nReading can work that way, too. A good sentence asks us to slow down. To make a little room. And sometimes, hearing it aloud is all it takes to find something we missed the first time.';
     state.sourceUrl = ''; $('import-note').hidden = true; formError(); updateForm(); $('article-text').focus();

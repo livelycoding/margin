@@ -210,10 +210,38 @@ func shortChunks(sentence string, limit int) []string {
 	return chunks
 }
 
-// SplitSegments returns utterances and pause seconds. Captions use measured
-// audio durations for these segments, not estimated word-level timestamps.
+// sourceFields records the exact source range of each whitespace-delimited
+// token before paragraph whitespace is flattened for narration.
+func sourceFields(text string) []domain.TextLocation {
+	var fields []domain.TextLocation
+	offset, start := 0, -1
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			if start >= 0 {
+				fields = append(fields, domain.TextLocation{StartUTF16: start, EndUTF16: offset})
+				start = -1
+			}
+		} else if start < 0 {
+			start = offset
+		}
+		offset++
+		if r > 0xffff {
+			offset++
+		}
+	}
+	if start >= 0 {
+		fields = append(fields, domain.TextLocation{StartUTF16: start, EndUTF16: offset})
+	}
+	return fields
+}
+
+// SplitSegments returns utterances, pause seconds, and exact ranges in text.
+// Sentence and chunk boundaries fall between source tokens, so consuming their
+// ranges in order preserves locations even for repeated text and whitespace.
+// Captions use measured audio durations, not estimated word-level timestamps.
 func SplitSegments(text string) []domain.Segment {
 	segments := make([]domain.Segment, 0)
+	fields, nextField := sourceFields(text), 0
 	for _, paragraph := range paragraphBreak.Split(strings.TrimSpace(text), -1) {
 		paragraph = strings.Join(strings.Fields(paragraph), " ")
 		if paragraph == "" {
@@ -221,7 +249,10 @@ func SplitSegments(text string) []domain.Segment {
 		}
 		for _, sentence := range sentences(paragraph) {
 			for _, chunk := range shortChunks(sentence, 350) {
-				segments = append(segments, domain.Segment{Text: chunk, Pause: .12})
+				count := len(strings.Fields(chunk))
+				location := domain.TextLocation{StartUTF16: fields[nextField].StartUTF16, EndUTF16: fields[nextField+count-1].EndUTF16}
+				nextField += count
+				segments = append(segments, domain.Segment{Text: chunk, Pause: .12, Location: location})
 			}
 		}
 		if len(segments) > 0 {

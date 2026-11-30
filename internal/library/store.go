@@ -70,6 +70,7 @@ func NewStore(root string) (*Store, error) {
 				}
 				e.Progress = 0
 				e.Error = nil
+				e.ErrorLocation = nil
 				e.ETASeconds = nil
 				e.GenerationPhase = nil
 				e.CancelRequested = false

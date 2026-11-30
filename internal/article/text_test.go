@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"margin/internal/domain"
@@ -43,8 +44,60 @@ func TestSentenceBoundaries(t *testing.T) {
 		{Text: "Dr. A. Smith paid $3.14 in the U.S. yesterday.", Pause: .12},
 		{Text: "\"Really?\"", Pause: .12}, {Text: "Yes!", Pause: .45}, {Text: "A new paragraph.", Pause: .45},
 	}
+	offset := 0
+	for i := range want {
+		start := offset + strings.Index(source[offset:], want[i].Text)
+		want[i].Location = domain.TextLocation{StartUTF16: start, EndUTF16: start + len(want[i].Text)}
+		offset = start + len(want[i].Text)
+	}
 	if got := SplitSegments(source); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v", got)
+	}
+}
+
+func TestSegmentLocationsPreserveRepeatedTextUnicodeAndWhitespace(t *testing.T) {
+	source := " \t😀 Hello \n world.\n\n[...] \t [...] \n\nHello\u2003world.  "
+	segments := SplitSegments(source)
+	want := []string{"😀 Hello \n world.", "[...]", "[...]", "Hello\u2003world."}
+	if len(segments) != len(want) {
+		t.Fatalf("segments: %#v", segments)
+	}
+	cursor := 0
+	for i, original := range want {
+		start := cursor + strings.Index(source[cursor:], original)
+		end := start + len(original)
+		expected := domain.TextLocation{StartUTF16: len(utf16.Encode([]rune(source[:start]))), EndUTF16: len(utf16.Encode([]rune(source[:end])))}
+		if segments[i].Location != expected {
+			t.Errorf("segment %d location: %+v; want %+v", i, segments[i].Location, expected)
+		}
+		cursor = end
+	}
+	assertSegmentLocations(t, source, segments)
+
+	source = "😀 Opening.\n\n" + strings.Repeat("café\t", 200) + "ends.\n\n[...]"
+	assertSegmentLocations(t, source, SplitSegments(source))
+}
+
+func assertSegmentLocations(t *testing.T, source string, segments []domain.Segment) {
+	t.Helper()
+	units := utf16.Encode([]rune(source))
+	previous := 0
+	for _, segment := range segments {
+		location := segment.Location
+		if location.StartUTF16 < previous || location.EndUTF16 <= location.StartUTF16 || location.EndUTF16 > len(units) {
+			t.Fatalf("invalid source range: %+v", location)
+		}
+		original := string(utf16.Decode(units[location.StartUTF16:location.EndUTF16]))
+		if strings.Join(strings.Fields(original), " ") != segment.Text {
+			t.Errorf("range contains %q; utterance %q", original, segment.Text)
+		}
+		if strings.TrimSpace(string(utf16.Decode(units[previous:location.StartUTF16]))) != "" {
+			t.Fatal("source text omitted between ranges")
+		}
+		previous = location.EndUTF16
+	}
+	if strings.TrimSpace(string(utf16.Decode(units[previous:]))) != "" {
+		t.Fatal("source text omitted after final range")
 	}
 }
 

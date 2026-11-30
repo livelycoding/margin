@@ -35,9 +35,19 @@
           <div id="text-source" role="tabpanel" aria-labelledby="text-tab">
             <div class="label-row"><label for="episode-title">A title for your listen</label><span class="optional">Optional</span></div>
             <input id="episode-title" type="text" maxlength="180" placeholder="Something worth listening to">
-            <div class="label-row article-label"><label for="article-text">The words</label><button id="sample-button" class="text-button" type="button">Try a short sample</button></div>
-            <textarea id="article-text" maxlength="150000" placeholder="Paste a blog post, an essay, a script, or that piece you’ve been meaning to get to…" required></textarea>
-            <div class="text-meta"><span id="word-count">0 words</span><span id="reading-time">Your next listen starts here</span></div>
+            <div id="editor-home">
+              <div id="text-editor">
+                <div class="label-row article-label"><label for="article-text">The words</label><div class="editor-tools"><button id="sample-button" class="text-button" type="button">Try a short sample</button><button id="expand-editor-button" class="text-button" type="button" aria-haspopup="dialog" aria-controls="editor-dialog">Expand editor <span aria-hidden="true">↗</span></button></div></div>
+                <aside id="editor-diagnostic" class="editor-diagnostic" aria-labelledby="editor-diagnostic-heading" hidden>
+                  <strong id="editor-diagnostic-heading">From the saved attempt</strong>
+                  <p id="editor-diagnostic-message"></p>
+                  <p id="editor-diagnostic-status" class="diagnostic-status" role="status"></p>
+                  <button id="jump-to-problem" class="text-button" type="button" aria-controls="article-text">Jump to problem</button>
+                </aside>
+                <textarea id="article-text" form="episode-form" maxlength="150000" placeholder="Paste a blog post, an essay, a script, or that piece you’ve been meaning to get to…" required></textarea>
+                <div class="text-meta"><span id="word-count">0 words</span><span id="reading-time">Your next listen starts here</span></div>
+              </div>
+            </div>
           </div>
           <div id="import-note" class="import-note" role="status" hidden></div>
           <div class="voice-settings">
@@ -84,6 +94,7 @@
             <progress id="job-progress" max="100" value="0" aria-labelledby="job-status"></progress>
             <p class="job-eta" id="job-eta" hidden></p>
             <p id="job-message"></p>
+            <div id="error-excerpt" class="error-excerpt" hidden><span class="excerpt-label">Problem passage</span><p id="error-excerpt-text"></p></div>
             <p id="saved-text-hint" hidden>Your text is saved. You can edit it and create a new listen.</p>
             <div class="job-actions">
               <button id="cancel-button" class="text-button" type="button">Cancel generation</button>
@@ -136,6 +147,11 @@
       <button class="button button-small" value="cancel" autofocus>Keep editing</button>
       <button class="button button-ink button-small" value="restore">Replace draft</button>
     </form>
+  </dialog>
+  <dialog id="editor-dialog" class="editor-dialog" aria-labelledby="editor-dialog-heading" aria-describedby="editor-dialog-hint">
+    <div class="editor-dialog-header"><h2 id="editor-dialog-heading">Edit your words.</h2><button id="close-editor-button" class="button button-small" type="button">Done editing</button></div>
+    <p id="editor-dialog-hint">Changes stay in your draft. Close this view to choose a voice and create audio.</p>
+    <div id="expanded-editor-home"></div>
   </dialog>
   <div id="toast-container" class="toast-container" aria-live="polite" aria-atomic="false"></div>
 </body>

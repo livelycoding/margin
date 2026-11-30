@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/runenames"
+	"margin/internal/domain"
 )
 
 var letterNames = map[rune]string{'a': "ˈA", 'b': "bˈi", 'c': "sˈi", 'd': "dˈi", 'e': "ˈi", 'f': "ˈɛf", 'g': "ʤˈi", 'h': "ˈAʧ", 'i': "ˈI", 'j': "ʤˈA", 'k': "kˈA", 'l': "ˈɛl", 'm': "ˈɛm", 'n': "ˈɛn", 'o': "ˈO", 'p': "pˈi", 'q': "kjˈu", 'r': "ˈɑɹ", 's': "ˈɛs", 't': "tˈi", 'u': "jˈu", 'v': "vˈi", 'w': "dˈʌbᵊlju", 'x': "ˈɛks", 'y': "wˈI", 'z': "zˈi"}
@@ -424,7 +425,7 @@ func (p *pronouncer) phonemize(ctx context.Context, text string) (string, error)
 		}
 	}
 	if !speakable {
-		return "", errors.New("No speakable text was found.")
+		return "", domain.ErrNoSpeech
 	}
 	return phones, nil
 }

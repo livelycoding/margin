@@ -235,7 +235,7 @@ func (e *Engine) Synthesize(ctx context.Context, text, voice string, speed float
 		}
 	}
 	if len(result) == 0 {
-		return nil, 0, errors.New("No speakable text was found.")
+		return nil, 0, errors.New("The speech engine did not produce valid audio.")
 	}
 	return result, SampleRate, nil
 }
