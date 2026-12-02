@@ -1,34 +1,30 @@
-// Package bootstrap installs verified upstream assets without Python or pip.
+// Package bootstrap installs upstream assets without Python or pip.
 package bootstrap
 
 import (
-	"archive/tar"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
-	"path"
 	"path/filepath"
-	"runtime"
-	"strings"
 	"time"
 )
 
-const ORTVersion = "1.31.1"
 const ModelBaseURL = "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/"
 
 var Models = map[string]string{
 	"kokoro-v1.0.onnx": "beb0d1848dee9a49da392cc3df26958d46cfa35d321edf434f52949153f0df3a",
 	"voices-v1.0.bin":  "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
 }
-var allowedHosts = map[string]bool{"github.com": true, "release-assets.githubusercontent.com": true, "objects.githubusercontent.com": true, "github-releases.githubusercontent.com": true}
+var allowedHosts = map[string]bool{"github.com": true, "release-assets.githubusercontent.com": true, "objects.githubusercontent.com": true, "github-releases.githubusercontent.com": true, "api.nuget.org": true}
 
 func Digest(path string) (string, error) {
 	f, e := os.Open(path)
@@ -57,6 +53,20 @@ func DownloadVerified(ctx context.Context, address, target, expected string, max
 	if actual, e := Digest(target); e == nil && actual == expected {
 		return nil
 	}
+	return downloadAsset(ctx, address, target, expected, maximum)
+}
+
+// downloadPinned reuses a completed download. Its caller must use a cache path
+// specific to the pinned version
+func downloadPinned(ctx context.Context, address, target string, maximum int64) error {
+	if info, err := os.Lstat(target); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= maximum {
+		return nil
+	}
+	return downloadAsset(ctx, address, target, "", maximum)
+}
+
+// An empty expected digest selects a version-pinned download without hashing.
+func downloadAsset(ctx context.Context, address, target, expected string, maximum int64) (err error) {
 	if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {
 		return err
 	}
@@ -67,10 +77,22 @@ func DownloadVerified(ctx context.Context, address, target, expected string, max
 	if !validAssetURL(req) {
 		return errors.New("invalid asset URL")
 	}
+	// Report the original public source, not a signed redirect URL.
+	source := req.URL.Scheme + "://" + req.URL.Host + req.URL.EscapedPath()
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("download %s: %w", source, err)
+		}
+	}()
 	req.Header.Set("User-Agent", "Margin/2.0")
-	log.Printf("Downloading %s", filepath.Base(target))
+	log.Printf("Downloading %s from %s", filepath.Base(target), source)
 	response, e := assetClient().Do(req)
 	if e != nil {
+		var urlErr *url.Error
+		if errors.As(e, &urlErr) {
+			// Redirect URLs can contain temporary signed credentials.
+			return urlErr.Err
+		}
 		return e
 	}
 	defer response.Body.Close()
@@ -84,15 +106,20 @@ func DownloadVerified(ctx context.Context, address, target, expected string, max
 	tmp := f.Name()
 	defer os.Remove(tmp)
 	defer f.Close()
-	h := sha256.New()
-	n, e := io.Copy(io.MultiWriter(f, h), io.LimitReader(response.Body, maximum+1))
+	var h hash.Hash
+	var destination io.Writer = f
+	if expected != "" {
+		h = sha256.New()
+		destination = io.MultiWriter(f, h)
+	}
+	n, e := io.Copy(destination, io.LimitReader(response.Body, maximum+1))
 	if e != nil {
 		return e
 	}
 	if n > maximum {
 		return errors.New("asset download exceeded size limit")
 	}
-	if hex.EncodeToString(h.Sum(nil)) != expected {
+	if h != nil && hex.EncodeToString(h.Sum(nil)) != expected {
 		return fmt.Errorf("checksum mismatch for %s; download was not installed", filepath.Base(target))
 	}
 	if e = f.Sync(); e != nil {
@@ -145,94 +172,6 @@ func VerifyPronunciation(dir string) error {
 		if e != nil || info.Size() != entry.Bytes {
 			return fmt.Errorf("pronunciation asset size mismatch: %s", name)
 		}
-	}
-	return nil
-}
-
-func RuntimeLibrary(dir string) string {
-	return filepath.Join(dir, "lib", "libonnxruntime.so."+ORTVersion)
-}
-func EnsureRuntime(ctx context.Context, dir string) error {
-	if runtime.GOOS != "linux" {
-		return errors.New("automatic ONNX Runtime setup currently supports Linux only; supply --ort-library for another platform")
-	}
-	architecture := map[string]string{"amd64": "x64", "arm64": "aarch64"}[runtime.GOARCH]
-	checksums := map[string]string{"x64": "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9", "aarch64": "5317505e2da99be65f8e2775ba3c2afd6d2961fd78aba1bd8f56159f48820c78"}
-	if architecture == "" {
-		return errors.New("automatic ONNX Runtime setup supports Linux amd64 and arm64")
-	}
-	name := "onnxruntime-linux-" + architecture + "-" + ORTVersion
-	archive := filepath.Join(dir, "upstream.tgz")
-	if e := DownloadVerified(ctx, "https://github.com/microsoft/onnxruntime/releases/download/v"+ORTVersion+"/"+name+".tgz", archive, checksums[architecture], 64*1024*1024); e != nil {
-		return e
-	}
-	file, e := os.Open(archive)
-	if e != nil {
-		return e
-	}
-	defer file.Close()
-	gz, e := gzip.NewReader(file)
-	if e != nil {
-		return e
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	found := false
-	for {
-		entry, e := tr.Next()
-		if e == io.EOF {
-			break
-		}
-		if e != nil {
-			return e
-		}
-		if entry.Typeflag != tar.TypeReg {
-			continue
-		}
-		rel := strings.TrimPrefix(entry.Name, name+"/")
-		if rel == entry.Name || strings.HasPrefix(rel, "/") || path.Clean(rel) != rel || strings.HasPrefix(rel, "../") {
-			return errors.New("unexpected runtime archive path")
-		}
-		// Keep the native libraries and upstream licenses; headers are build-time only.
-		if !strings.HasPrefix(rel, "lib/") && rel != "LICENSE" && rel != "ThirdPartyNotices.txt" && rel != "VERSION_NUMBER" && rel != "GIT_COMMIT_ID" {
-			continue
-		}
-		if entry.Size < 0 || entry.Size > 128*1024*1024 {
-			return errors.New("runtime archive member is too large")
-		}
-		target := filepath.Join(dir, filepath.FromSlash(rel))
-		if e = os.MkdirAll(filepath.Dir(target), 0755); e != nil {
-			return e
-		}
-		f, e := os.CreateTemp(filepath.Dir(target), ".extract-*")
-		if e != nil {
-			return e
-		}
-		tmp := f.Name()
-		_, copyErr := io.CopyN(f, tr, entry.Size)
-		if copyErr == nil {
-			copyErr = f.Chmod(0644)
-		}
-		if copyErr == nil {
-			copyErr = f.Sync()
-		}
-		closeErr := f.Close()
-		if copyErr == nil {
-			copyErr = closeErr
-		}
-		if copyErr == nil {
-			copyErr = os.Rename(tmp, target)
-		}
-		_ = os.Remove(tmp)
-		if copyErr != nil {
-			return copyErr
-		}
-		if target == RuntimeLibrary(dir) {
-			found = true
-		}
-	}
-	if !found {
-		return errors.New("runtime archive did not contain the expected library")
 	}
 	return nil
 }

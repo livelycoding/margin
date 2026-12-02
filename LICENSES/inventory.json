@@ -298,12 +298,12 @@
     },
     {
       "file": "LICENSES/ONNXRuntime-LICENSE.txt",
-      "source": "https://github.com/microsoft/onnxruntime/releases/tag/v1.31.1",
+      "source": "https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.31.1",
       "sha256": "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
     },
     {
       "file": "LICENSES/ONNXRuntime-ThirdPartyNotices.txt",
-      "source": "https://github.com/microsoft/onnxruntime/releases/tag/v1.31.1",
+      "source": "https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.31.1",
       "sha256": "143764b952fdb1a7c69ce653bfba74a7744d6a8a573bfb73e235fba356c83de3"
     },
     {

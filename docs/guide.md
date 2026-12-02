@@ -117,6 +117,8 @@ The UI shows completion messages. Optional browser notifications require an open
 
 ## Speech and timing
 
+The native library comes from Microsoft’s `Microsoft.ML.OnnxRuntime` NuGet package, with its version pinned in `internal/bootstrap/runtime.go`. Setup extracts only the Linux libraries and their notices; no .NET installation is needed. Docker includes these files at build time.
+
 The runtime consists of the Go executable, the **ONNX Runtime 1.31.1** native shared library, and the same Kokoro v1.0 model and 28 voice embeddings used by the accepted speech engine. The executable uses CGO to call ONNX Runtime and SQLite; it is not a fully static executable that can run without its native runtime files.
 
 English text preparation, pronunciation, number handling, and inference orchestration run in Go. US and British pronunciation dictionaries come from Misaki through the pinned Sherpa model assets. Small Apache-licensed neural models handle unfamiliar English words. These assets are bundled under `assets/pronunciation/`; exact sources, hashes, licenses, and conversion provenance are documented there. The runtime does not use Phonemizer, eSpeak, `kokoro-onnx`, or a Python subprocess.
@@ -155,7 +157,7 @@ Docker Compose is the primary portable setup. For a native Linux process, run:
 ./start.sh
 ```
 
-`setup.sh` builds with **Go 1.26+ and a C compiler** if available. Otherwise it uses Docker to build and export `bin/margin`. It then verifies the bundled pronunciation assets, downloads the pinned ONNX Runtime shared library into `runtime/onnxruntime/`, and verifies/downloads the Kokoro weights into `models/`. No Python environment or pip installation is needed. Building via Docker still produces a native Linux executable; keep its runtime and application assets beside it. Native execution needs compatible system C/C++ runtime libraries, including `libstdc++` and `libgomp`.
+`setup.sh` builds with **Go 1.26+ and a C compiler** if available. Otherwise it uses Docker to build and export `bin/margin`. It then verifies the bundled pronunciation assets, downloads Microsoft’s pinned NuGet runtime package (about 160 MB) and extracts the Linux shared libraries into `runtime/onnxruntime/`. It also verifies/downloads the Kokoro weights into `models/`. No Python environment or pip installation is needed. Building via Docker still produces a native Linux executable; keep its runtime and application assets beside it. Native execution needs compatible system C/C++ runtime libraries, including `libstdc++` and `libgomp`.
 
 Open **http://127.0.0.1:8765**. Keep the foreground process running while generating or listening, and press Ctrl+C to stop. If a matching `margin.service` user unit is installed, `./start.sh` starts that service instead. `./start.sh --background` also uses a matching user service; it does not create a standalone daemon. `./stop.sh` stops that service, or directs you to stop the foreground process.
 
@@ -204,7 +206,7 @@ go test -race ./...
 node --check static/app.js
 ```
 
-Most tests use fakes and local fixtures. They cover text preparation, public-URL import boundaries, measured audio/SRT timing, queue/restart/cancellation behavior, lossless legacy JSON updates, concurrent mutations, HTTP controls and byte ranges, and verified model/runtime installation.
+Most tests use fakes and local fixtures. They cover text preparation, public-URL import boundaries, measured audio/SRT timing, queue/restart/cancellation behavior, lossless legacy JSON updates, concurrent mutations, HTTP controls and byte ranges, and model/runtime installation.
 
 Run real pronunciation and audio parity checks after installing assets:
 

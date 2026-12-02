@@ -20,7 +20,7 @@ WORKDIR /app
 COPY --from=build /out/margin ./bin/margin
 COPY assets/pronunciation/ ./assets/pronunciation/
 RUN ./bin/margin setup --app-dir /app --runtime-only \
-    && rm /app/runtime/onnxruntime/upstream.tgz \
+    && rm /app/runtime/onnxruntime/onnxruntime-*.nupkg \
     && chmod -R a+rX /app/runtime
 COPY LICENSE THIRD_PARTY_NOTICES.md ./
 COPY LICENSES/ ./LICENSES/
